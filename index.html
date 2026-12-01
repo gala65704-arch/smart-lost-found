@@ -51,7 +51,7 @@ input[type=file]{border-style:dashed;border-color:var(--primary);background:var(
 .item{display:flex;gap:14px;align-items:center;text-decoration:none;color:var(--text)}.item:hover{border-color:var(--primary)}
 .thumb{font-size:34px;background:var(--tint);width:72px;height:72px;border-radius:50%;display:grid;place-items:center;flex:none}
 .big{flex-direction:column;align-items:flex-start;padding:22px 26px;min-width:280px;text-align:left}.big span{font-weight:400;font-size:14px}
-.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;padding:0;list-style:none}.steps li{background:var(--tint);border-radius:14px;padding:14px 16px;font-weight:600}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;padding:0;list-style:none}.steps li{background:var(--tint);border-radius:14px;padding:0;font-weight:600}.steps li a{display:block;padding:14px 16px 2px;text-decoration:none;color:var(--text);min-height:44px}.steps li a:hover{text-decoration:underline}.steps li small{display:block;padding:0 16px 14px;font-weight:400;color:var(--muted)}
 .stepper,.tl{list-style:none;padding:0;margin:0}.stepper{display:flex;gap:18px;flex-wrap:wrap}
 .stepper li{display:flex;gap:8px;align-items:center;color:var(--muted)}.stepper li[aria-current]{color:var(--text);font-weight:700}
 .dot{width:28px;height:28px;border-radius:50%;border:2px solid var(--primary);display:inline-grid;place-items:center;font-size:13px;flex:none}
@@ -162,14 +162,19 @@ function bind(form,rules,ok){const st=AX.watch(form);
  form.addEventListener('submit',async e=>{e.preventDefault();const errs={};rules.forEach(r=>{if(!r.ok(gv(form,r.id),form))errs[r.id]=r.msg});
   const bad=Object.keys(errs).length?errs:(await ok(form))||{};if(show(form,bad))AX.fail(form,st,Object.keys(bad))})}
 
-/* AI photo recognition: DEMO ONLY (matches keywords in the file name). Replace with a real vision API later. */
-const AIM=[[/head ?phone|airpod|earbud/,['Wireless Headphones','Electronics','Black over-ear wireless headphones.','Black, over-ear',98]],[/laptop|macbook/,['Laptop','Electronics','Laptop computer.','',96]],[/back ?pack|bag/,['Backpack','Bags','Backpack.','',95]],[/watch/,['Watch','Personal Items','Wrist watch.','',94]],[/bottle/,['Water Bottle','Personal Items','Reusable water bottle.','',93]],[/phone/,['Mobile Phone','Electronics','Mobile phone.','',95]],[/key/,['Keys','Personal Items','Set of keys.','',92]],[/wallet/,['Wallet','Personal Items','Wallet.','',92]]];
-function aiPhoto(form,inp){const box=$('#aibox',form),f=inp.files[0];if(!f){box.textContent='';return}
+/* AI photo recognition: the photo is sent to the Supabase Edge Function "analyze-item", which asks Google Gemini.
+   The Gemini API key is stored only on the server (Supabase secret), never in this file. */
+function imgToB64(file,max=1024){return new Promise((res,rej)=>{const u=URL.createObjectURL(file),im=new Image();im.onload=()=>{const k=Math.min(1,max/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(u);res(c.toDataURL('image/jpeg',0.8).split(',')[1])};im.onerror=()=>rej(new Error('bad image'));im.src=u})}
+async function aiPhoto(form,inp){const box=$('#aibox',form),f=inp.files[0];if(!f){box.textContent='';return}
  if(!/^image\/(png|jpeg)$/.test(f.type)||f.size>5*1048576){box.innerHTML='<span class="err" style="display:block">Please choose a PNG or JPG image up to 5 MB.</span><span class="err"></span>';inp.value='';return}
  box.innerHTML='✨ AI is analyzing your image… <progress aria-label="Analysis in progress"></progress>';
- setTimeout(()=>{const m=AIM.find(a=>a[0].test(f.name.toLowerCase()));if(!m){box.textContent='We could not recognize this item. Please fill in the form manually.';return}
-  const[name,cat,desc,brand,conf]=m[1];Object.entries({name,cat,desc,brand}).forEach(([id,v])=>{const e=form.elements[id];if(e&&v&&!e.value){e.value=v;$('.ai',e.closest('.f')).hidden=false}});
-  box.innerHTML=`✨ Recognized by AI: <b>${name}</b> (${conf}% confidence). Please check the suggested details.`},1500)}
+ try{const image=await imgToB64(f);const{data,error}=await SB.functions.invoke('analyze-item',{body:{image,mime:'image/jpeg'}});
+  if(error||!data)throw new Error(error?error.message:'no data');
+  if(data.error==='no_item'){box.textContent='We could not see a clear item in this photo. Please fill in the form manually.';return}
+  if(data.error)throw new Error(data.error);
+  Object.entries({name:data.name,cat:data.category,desc:data.description,brand:data.brand_color}).forEach(([id,v])=>{const e=form.elements[id];if(e&&v&&!e.value){e.value=v;$('.ai',e.closest('.f')).hidden=false}});
+  box.textContent=`✨ Recognized by AI: ${data.name}. Please check the suggested details before submitting.`}
+ catch(e){console.error(e);box.textContent='AI recognition is not available right now. Please fill in the form manually.'}}
 
 /* ===== Views ===== */
 const NAV=[['home','🏠','Home'],['report','➕','Report Item'],['browse','🔎','Browse Items'],['reports','📄','My Reports'],['notifications','🔔','Notifications'],['profile','👤','Profile']];
@@ -200,7 +205,7 @@ bind(){bind($('#f'),[R('name','Please enter your full name.'),R('email','Please 
  await hydrate(data.user);await note('Welcome to Smart Lost & Found','Report lost items or browse found items easily within your campus.');go('#/home')})}});
 
 V.home=()=>({t:'Welcome!',s:'Report lost items or browse found items easily within your campus.',act:'home',body:`<div class="row"><a class="btn big" href="#/report-lost"><b>Report a Lost Item</b><span>Tell us about the item you lost.</span></a><a class="btn o big" href="#/browse"><b>Browse Found Items</b><span>Search for items that have been found.</span></a></div>
-<h2>How it works</h2><ol class="steps"><li>📝 Report or browse an item</li><li>🔎 Check the item details</li><li>🤝 Connect to return or collect it</li></ol>`});
+<h2>How it works</h2><ol class="steps"><li><a href="#/report"><span aria-hidden="true">📝</span> Report or browse an item</a><small>Start a lost or found report.</small></li><li><a href="#/browse"><span aria-hidden="true">🔎</span> Check the item details</a><small>Search found items and open their details.</small></li><li><a href="#/reports"><span aria-hidden="true">🤝</span> Connect to return or collect it</a><small>Track your claims and arrange the handover.</small></li></ol>`});
 
 V.report=()=>({t:'Report an Item',s:'Choose what you would like to report.',act:'report',body:`<div class="grid2"><section class="card"><h2>I Lost Something</h2><p>Tell us what you lost and where, and we will notify you as soon as a match is found.</p><a class="btn" href="#/report-lost">Report Lost Item</a></section><section class="card"><h2>I Found Something</h2><p>Help return an item to its owner by reporting what you found on campus.</p><a class="btn" href="#/report-found">Report Found Item</a></section></div>
 <section class="card" style="margin-top:18px"><h2 style="margin-top:0">Tips for a quick return</h2><ul><li><b>Add a clear photo.</b> Photos help owners recognize items faster.</li><li><b>Be specific about the place.</b> Mention the building, floor, or room.</li><li><b>Keep contact info updated.</b> We notify you by university email.</li></ul></section>`});
@@ -209,7 +214,7 @@ const reportView=type=>()=>{const L=type==='lost';return{t:L?'Report a Lost Item
 ${fld({id:'name',label:'Item Name',ph:L?'e.g. Black headphones':'e.g. Silver laptop',req:1,hint:'Use a short name, like "Black headphones".'})}${fld({id:'cat',label:'Category',sel:CATS,req:1,hint:'Pick the closest category.'})}
 ${fld({id:'loc',label:'Location',ph:L?'Where did you lose it?':'Where did you find it?',req:1,hint:'Mention the building, floor, or room.'})}${fld({id:'date',label:L?'Date Lost':'Date Found',type:'date',max:today(),req:1,hint:'Choose the day it happened.'})}
 ${fld({id:'desc',label:'Description',area:1,ph:'Describe the item (color, brand, marks)...',opt:1})}
-<div class="f" data-l="Photo"><label for="photo">Photo <span class="ai" style="display:inline-block">✨ AI-powered</span></label><input type="file" id="photo" accept="image/png,image/jpeg" aria-describedby="aibox"><small class="muted" id="aibox" role="status">PNG or JPG, up to 5 MB. AI will recognize your item and fill the form for you.</small></div>
+<div class="f" data-l="Photo"><label for="photo">Photo</label><input type="file" id="photo" accept="image/png,image/jpeg" aria-describedby="aibox"><small class="muted" id="aibox" role="status">PNG or JPG, up to 5 MB. AI will recognize your item and fill the form for you.</small></div>
 ${fld({id:'brand',label:'Brand / Color',ph:'e.g. Sony, black',opt:1})}${L?fld({id:'contact',label:'Contact Preference',sel:['University email','Phone'],opt:1}):fld({id:'now',label:'Where is the item now?',ph:'e.g. With me / Security office',req:1,hint:'Tell the owner where to collect it.'})}</div>
 <p class="sum" role="alert"></p><div class="row end"><a class="btn o" href="#/report">Cancel</a><button class="btn">Submit Report</button></div></form>`,
 bind(){const f=$('#f');$('#photo').addEventListener('change',e=>aiPhoto(f,e.target));
